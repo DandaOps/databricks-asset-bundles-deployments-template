@@ -1,0 +1,59 @@
+# EXECUTOR — one target: validate [→ deploy] as bundles-<product>-<target>
+# (Databricks-managed service principal, GitHub OIDC; no secrets)
+name: _deploy
+on:
+  workflow_call:
+    inputs:
+      target:         { type: string, required: true }   # dev | test | prod (= GitHub Environment = databricks.yml target)
+      mode:           { type: string, required: true }   # validate | deploy
+      framework_repo: { type: string, required: true }
+      framework_ref:  { type: string, required: true }
+      runner:         { type: string, required: false, default: ubuntu-latest }
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  bundle:
+    name: ${{ inputs.mode }} ${{ inputs.target }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    environment: ${{ inputs.target }}
+    concurrency:
+      group: bundle-${{ inputs.target }}
+      cancel-in-progress: false
+    env:
+      DATABRICKS_AUTH_TYPE: github-oidc
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+      BUNDLE_VAR_run_as_sp: ${{ vars.DATABRICKS_CLIENT_ID }}
+      # workspace host comes from databricks.yml → targets.<target>.workspace.host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.framework_repo }}
+          ref: ${{ inputs.framework_ref }}
+          path: .framework
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: databricks/setup-cli@f4149eb6f0fc4dea80433c0bbdc4b543dbcb9848 # v1.31.0
+      - name: bundle validate
+        env:
+          TARGET: ${{ inputs.target }}
+        run: databricks bundle validate -t "$TARGET"
+      - name: bundle deploy
+        if: inputs.mode == 'deploy'
+        env:
+          TARGET: ${{ inputs.target }}
+        run: databricks bundle deploy -t "$TARGET"
+      # Databricks Apps: deploy only uploads the source; `bundle run` deploys it to the app compute.
+      # No-op for bundles without resources.apps.
+      - name: bundle run apps
+        if: inputs.mode == 'deploy'
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          apps=$(databricks bundle validate -t "$TARGET" -o json | jq -r '.resources.apps // {} | keys[]')
+          for app in $apps; do
+            databricks bundle run -t "$TARGET" "$app"
+          done

@@ -1,0 +1,109 @@
+# ORCHESTRATOR — data product bundle
+# pull_request → pytest + validate (dev) · push to main → pytest → deploy dev → test → prod
+# Each target runs in the GitHub Environment of the same name (bundles-<product>-<env> identity).
+name: bundle
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: bundle-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      has_bundle: ${{ steps.cfg.outputs.has_bundle }}
+      framework_repo: ${{ steps.cfg.outputs.framework_repo }}
+      framework_ref: ${{ steps.cfg.outputs.framework_ref }}
+      runner: ${{ steps.cfg.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: cfg
+        name: read cicd.yaml
+        run: |
+          set -euo pipefail
+          {
+            echo "framework_repo=$(yq '.framework.repository' cicd.yaml)"
+            echo "framework_ref=$(yq '.framework.ref' cicd.yaml)"
+            echo "runner=$(yq '.runner // "ubuntu-latest"' cicd.yaml)"
+          } >> "$GITHUB_OUTPUT"
+          if [ -f databricks.yml ]; then
+            echo "has_bundle=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_bundle=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No databricks.yml yet - run the one-time 'bundle init' step from README.md"
+          fi
+
+  unit-test:
+    needs: setup
+    if: needs.setup.outputs.has_bundle == 'true'
+    runs-on: ${{ needs.setup.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.setup.outputs.framework_repo }}
+          ref: ${{ needs.setup.outputs.framework_ref }}
+          path: .framework
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run pytest -q
+
+  validate:
+    permissions:
+      id-token: write     # OIDC → bundles-<product>-<env>
+      contents: read
+    needs: [setup, unit-test]
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      target: dev
+      mode: validate
+      framework_repo: ${{ needs.setup.outputs.framework_repo }}
+      framework_ref: ${{ needs.setup.outputs.framework_ref }}
+      runner: ${{ needs.setup.outputs.runner }}
+
+  dev:
+    permissions:
+      id-token: write     # OIDC → bundles-<product>-<env>
+      contents: read
+    needs: [setup, unit-test]
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      target: dev
+      mode: deploy
+      framework_repo: ${{ needs.setup.outputs.framework_repo }}
+      framework_ref: ${{ needs.setup.outputs.framework_ref }}
+      runner: ${{ needs.setup.outputs.runner }}
+
+  test:
+    permissions:
+      id-token: write     # OIDC → bundles-<product>-<env>
+      contents: read
+    needs: [setup, dev]
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      target: test
+      mode: deploy
+      framework_repo: ${{ needs.setup.outputs.framework_repo }}
+      framework_ref: ${{ needs.setup.outputs.framework_ref }}
+      runner: ${{ needs.setup.outputs.runner }}
+
+  prod:
+    permissions:
+      id-token: write     # OIDC → bundles-<product>-<env>
+      contents: read
+    needs: [setup, test]
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      target: prod
+      mode: deploy
+      framework_repo: ${{ needs.setup.outputs.framework_repo }}
+      framework_ref: ${{ needs.setup.outputs.framework_ref }}
+      runner: ${{ needs.setup.outputs.runner }}

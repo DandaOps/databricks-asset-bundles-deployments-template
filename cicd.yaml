@@ -1,0 +1,5 @@
+# CI parameters of this data product repository.
+framework:
+  repository: DandaOps/databricks-asset-bundles-framework   # bundle template + dbx_lib
+  ref: v0.1.0                                               # tag or commit SHA (never a branch)
+runner: ubuntu-latest
